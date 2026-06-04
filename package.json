@@ -1,0 +1,15 @@
+{
+  "name": "ball-knowledge",
+  "version": "0.0.1",
+  "private": true,
+  "packageManager": "pnpm@9.0.0",
+  "scripts": {
+    "dev:web": "pnpm --filter web dev",
+    "dev:realtime": "pnpm --filter realtime dev",
+    "fetch:players": "tsx scripts/fetch-players.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}
