@@ -2,29 +2,21 @@
 
 import { useEffect, useRef, useState } from "react";
 
-type Phase = "idle" | "waiting" | "playing" | "ended";
+type Phase = "idle" | "waiting" | "playing" | "reveal" | "ended";
 
-type Accepted = {
-  type: "accepted";
-  by: 0 | 1;
-  player: { id: number; name: string; headshot: string };
-  turn: 0 | 1;
-  scores: [number, number];
-  turnDeadline: number;
-};
-
-const REALTIME_URL =
-  process.env.NEXT_PUBLIC_REALTIME_URL ?? "ws://localhost:8787";
+const REALTIME_URL = process.env.NEXT_PUBLIC_REALTIME_URL ?? "ws://localhost:8787";
+const WIN_SCORE = 5;
 
 export default function Play() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [seat, setSeat] = useState<0 | 1 | null>(null);
-  const [turn, setTurn] = useState<0 | 1>(0);
   const [scores, setScores] = useState<[number, number]>([0, 0]);
-  const [history, setHistory] = useState<Accepted["player"][]>([]);
+  const [headshot, setHeadshot] = useState<string | null>(null);
   const [deadline, setDeadline] = useState(0);
   const [now, setNow] = useState(Date.now());
-  const [result, setResult] = useState<{ winner: 0 | 1; reason: string } | null>(null);
+  const [reveal, setReveal] = useState<{ name: string; headshot: string; by: 0 | 1 | null } | null>(null);
+  const [result, setResult] = useState<{ winner: 0 | 1 | null; reason?: string } | null>(null);
+  const [lockedUntil, setLockedUntil] = useState(0);
   const [input, setInput] = useState("");
   const wsRef = useRef<WebSocket | null>(null);
   const userIdRef = useRef<string>("");
@@ -41,8 +33,9 @@ export default function Play() {
   function start() {
     setPhase("waiting");
     setResult(null);
-    setHistory([]);
+    setReveal(null);
     setScores([0, 0]);
+    setHeadshot(null);
     const lobby = new WebSocket(`${REALTIME_URL}/lobby?userId=${userIdRef.current}`);
     lobby.onmessage = (e) => {
       const m = JSON.parse(e.data);
@@ -60,17 +53,27 @@ export default function Play() {
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.type === "seat") setSeat(m.seat);
-      if (m.type === "start") {
+      if (m.type === "round") {
         setPhase("playing");
-        setTurn(m.turn);
-        setDeadline(m.turnDeadline);
+        setHeadshot(m.headshot);
+        setDeadline(m.deadline);
+        setScores(m.scores);
+        setReveal(null);
+        setLockedUntil(0);
+        setInput("");
       }
-      if (m.type === "accepted") {
-        const a = m as Accepted;
-        setHistory((h) => [a.player, ...h]);
-        setTurn(a.turn);
-        setScores(a.scores);
-        setDeadline(a.turnDeadline);
+      if (m.type === "round_won") {
+        setReveal({ name: m.player.name, headshot: m.player.headshot, by: m.by });
+        setScores(m.scores);
+        setPhase("reveal");
+      }
+      if (m.type === "round_timeout") {
+        setReveal({ name: m.player.name, headshot: m.player.headshot, by: null });
+        setScores(m.scores);
+        setPhase("reveal");
+      }
+      if (m.type === "wrong" || m.type === "locked") {
+        setLockedUntil(m.until);
       }
       if (m.type === "end") {
         setResult({ winner: m.winner, reason: m.reason });
@@ -78,72 +81,99 @@ export default function Play() {
       }
     };
     ws.onclose = () => {
-      if (phase === "playing") setPhase("ended");
+      if (phase === "playing" || phase === "reveal") setPhase((p) => (p === "ended" ? p : "ended"));
     };
   }
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!wsRef.current || phase !== "playing" || seat !== turn || !input.trim()) return;
+    if (!wsRef.current || phase !== "playing" || !input.trim()) return;
+    if (Date.now() < lockedUntil) return;
     wsRef.current.send(JSON.stringify({ type: "guess", name: input.trim() }));
     setInput("");
   }
 
-  const remaining = Math.max(0, Math.ceil((deadline - now) / 1000));
-  const myTurn = seat === turn;
+  const roundRemaining = Math.max(0, Math.ceil((deadline - now) / 1000));
+  const locked = now < lockedUntil;
+  const lockRemaining = Math.max(0, ((lockedUntil - now) / 1000).toFixed(1));
 
   return (
     <main className="mx-auto max-w-2xl p-6">
       {phase === "idle" && (
-        <button
-          onClick={start}
-          className="rounded-full bg-orange-500 px-8 py-3 font-bold text-black"
-        >
+        <button onClick={start} className="rounded-full bg-orange-500 px-8 py-3 font-bold text-black">
           Find opponent
         </button>
       )}
 
       {phase === "waiting" && <p className="text-neutral-400">Waiting for opponent...</p>}
 
-      {(phase === "playing" || phase === "ended") && (
+      {(phase === "playing" || phase === "reveal" || phase === "ended") && (
         <>
           <div className="mb-4 flex items-center justify-between">
             <div className="text-sm">
-              You: seat {seat} · Score {seat !== null ? scores[seat] : 0} —{" "}
-              Opponent: {seat !== null ? scores[1 - seat] : 0}
+              You: <span className="font-bold">{seat !== null ? scores[seat] : 0}</span> — Opp:{" "}
+              <span className="font-bold">{seat !== null ? scores[1 - seat] : 0}</span> · first to {WIN_SCORE}
             </div>
             {phase === "playing" && (
-              <div className={`text-2xl font-mono ${remaining <= 5 ? "text-red-500" : ""}`}>
-                {remaining}s
+              <div className={`text-2xl font-mono ${roundRemaining <= 5 ? "text-red-500" : ""}`}>
+                {roundRemaining}s
               </div>
             )}
           </div>
 
+          {(phase === "playing" || phase === "reveal") && (
+            <div className="mb-4 flex justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={phase === "reveal" && reveal ? reveal.headshot : headshot ?? ""}
+                alt="player"
+                className="h-72 w-auto rounded-lg bg-neutral-900 object-cover"
+              />
+            </div>
+          )}
+
+          {phase === "reveal" && reveal && (
+            <div className="mb-4 text-center">
+              <div className="text-2xl font-bold">{reveal.name}</div>
+              <div className="text-sm text-neutral-400">
+                {reveal.by === null
+                  ? "Timed out."
+                  : reveal.by === seat
+                    ? "You got it."
+                    : "Opponent got it."}
+              </div>
+            </div>
+          )}
+
           {phase === "playing" && (
-            <form onSubmit={submit} className="mb-6 flex gap-2">
+            <form onSubmit={submit} className="flex gap-2">
               <input
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                disabled={!myTurn}
-                placeholder={myTurn ? "Name an NBA player..." : "Opponent's turn"}
+                disabled={locked}
+                placeholder={locked ? `Locked ${lockRemaining}s` : "Type player name..."}
                 className="flex-1 rounded-md bg-neutral-900 px-4 py-2 outline-none ring-1 ring-neutral-800 focus:ring-orange-500 disabled:opacity-50"
                 autoFocus
               />
               <button
-                disabled={!myTurn}
+                disabled={locked}
                 className="rounded-md bg-orange-500 px-6 font-bold text-black disabled:opacity-50"
               >
-                Submit
+                Enter
               </button>
             </form>
           )}
 
           {phase === "ended" && result && (
-            <div className="mb-6 rounded-md bg-neutral-900 p-4">
+            <div className="mt-4 rounded-md bg-neutral-900 p-4 text-center">
               <div className="text-2xl font-bold">
-                {result.winner === seat ? "You won." : "You lost."}
+                {result.winner === null
+                  ? "Draw."
+                  : result.winner === seat
+                    ? "You won."
+                    : "You lost."}
               </div>
-              <div className="text-sm text-neutral-400">Reason: {result.reason}</div>
+              {result.reason && <div className="text-sm text-neutral-400">{result.reason}</div>}
               <button
                 onClick={start}
                 className="mt-4 rounded-full bg-orange-500 px-6 py-2 font-bold text-black"
@@ -152,19 +182,6 @@ export default function Play() {
               </button>
             </div>
           )}
-
-          <div className="space-y-2">
-            {history.map((p, i) => (
-              <div
-                key={`${p.id}-${i}`}
-                className="flex items-center gap-3 rounded-md bg-neutral-900 p-2"
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={p.headshot} alt={p.name} className="h-10 w-14 rounded object-cover" />
-                <span>{p.name}</span>
-              </div>
-            ))}
-          </div>
         </>
       )}
     </main>

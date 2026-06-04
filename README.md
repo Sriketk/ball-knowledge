@@ -27,9 +27,11 @@ scripts/
 
 1. User clicks Play → joins `Lobby` DO via WS
 2. Lobby pairs first two waiting → both jump to `Match` DO room
-3. Players alternate turns. Type NBA player name. Server validates (fuzzy match, no repeats).
-4. 15s per turn. Timeout or invalid = lose.
-5. Winner advances, loser disconnected.
+3. Each round: server picks random NBA player, broadcasts headshot to both
+4. Both inputs live. First to type the correct name (fuzzy match) wins the round (+1)
+5. Wrong guess → 2s lockout for that player
+6. 20s round timeout → no point, next round
+7. First to 5 = match winner. No player repeats.
 
 ## Dev
 
